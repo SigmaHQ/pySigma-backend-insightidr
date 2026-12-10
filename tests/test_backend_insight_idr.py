@@ -424,3 +424,143 @@ def test_insight_idr_multi_selection_same_field(insight_idr_backend : InsightIDR
                     condition: selection1 and (selection2 or selection3)
             """)
         ) == ['field1 = NOCASE("test") AND field2 ICONTAINS-ALL ["val1", "val2"] AND (field2 ICONTAINS-ALL ["val3", "val4"] OR field2 ICONTAINS-ALL ["val5", "val6"])']
+
+def convert_detection(backend : InsightIDRBackend, detection : str):
+    return backend.convert(
+        SigmaCollection.from_yaml(f"""
+            title: Test
+            status: test
+            logsource:
+                category: process_creation
+                product: windows
+            detection:
+{detection}
+        """)
+    )
+
+def test_insight_idr_inner_wildcard_query(insight_idr_backend : InsightIDRBackend):
+    assert convert_detection(insight_idr_backend, """
+                selection:
+                    field: 'foo*bar'
+                condition: selection
+    """) == ['field=/^foo.*bar$/i']
+
+def test_insight_idr_single_wildcard_query(insight_idr_backend : InsightIDRBackend):
+    assert convert_detection(insight_idr_backend, """
+                selection:
+                    field: 'foo?bar/baz'
+                condition: selection
+    """) == ['field=/^foo.bar\\/baz$/i']
+
+def test_insight_idr_contains_inner_wildcard_query(insight_idr_backend : InsightIDRBackend):
+    assert convert_detection(insight_idr_backend, """
+                selection:
+                    field|contains: 'foo*bar'
+                condition: selection
+    """) == ['field=/foo.*bar/i']
+
+def test_insight_idr_endswith_single_wildcard_query(insight_idr_backend : InsightIDRBackend):
+    assert convert_detection(insight_idr_backend, """
+                selection:
+                    field|endswith: 'foo?.exe'
+                condition: selection
+    """) == ['field=/foo.\\.exe$/i']
+
+def test_insight_idr_startswith_inner_wildcard_query(insight_idr_backend : InsightIDRBackend):
+    assert convert_detection(insight_idr_backend, """
+                selection:
+                    field|startswith: 'foo*bar'
+                condition: selection
+    """) == ['field=/^foo.*bar/i']
+
+def test_insight_idr_escaped_wildcard_eq_query(insight_idr_backend : InsightIDRBackend):
+    assert convert_detection(insight_idr_backend, """
+                selection:
+                    field: 'abc\\*'
+                condition: selection
+    """) == ['field = NOCASE("abc*")']
+
+def test_insight_idr_escaped_wildcard_startswith_query(insight_idr_backend : InsightIDRBackend):
+    assert convert_detection(insight_idr_backend, """
+                selection:
+                    field|startswith: 'abc\\*'
+                condition: selection
+    """) == ['field ISTARTS-WITH "abc*"']
+
+def test_insight_idr_escaped_wildcard_contains_query(insight_idr_backend : InsightIDRBackend):
+    assert convert_detection(insight_idr_backend, """
+                selection:
+                    field|contains: 'what\\?'
+                condition: selection
+    """) == ['field ICONTAINS "what?"']
+
+def test_insight_idr_backslash_eq_query(insight_idr_backend : InsightIDRBackend):
+    assert convert_detection(insight_idr_backend, """
+                selection:
+                    field: 'C:\\Windows\\System32'
+                condition: selection
+    """) == ['field = NOCASE("C:\\Windows\\System32")']
+
+def test_insight_idr_mixed_modifier_list_query(insight_idr_backend : InsightIDRBackend):
+    assert convert_detection(insight_idr_backend, """
+                selection:
+                    field:
+                        - 'val1*'
+                        - '*val2'
+                        - 'val3'
+                condition: selection
+    """) == ['field ISTARTS-WITH "val1" OR field=/.*val2$/i OR field = NOCASE("val3")']
+
+def test_insight_idr_startswith_and_plain_list_query(insight_idr_backend : InsightIDRBackend):
+    assert convert_detection(insight_idr_backend, """
+                selection:
+                    field:
+                        - 'val1*'
+                        - 'val2'
+                condition: selection
+    """) == ['field ISTARTS-WITH "val1" OR field = NOCASE("val2")']
+
+def test_insight_idr_contains_and_startswith_list_query(insight_idr_backend : InsightIDRBackend):
+    assert convert_detection(insight_idr_backend, """
+                selection:
+                    field:
+                        - '*val1*'
+                        - 'val2*'
+                condition: selection
+    """) == ['field ICONTAINS "val1" OR field ISTARTS-WITH "val2"']
+
+def test_insight_idr_inner_wildcard_list_query(insight_idr_backend : InsightIDRBackend):
+    assert convert_detection(insight_idr_backend, """
+                selection:
+                    field|startswith:
+                        - 'val1'
+                        - 'val2*x'
+                condition: selection
+    """) == ['field ISTARTS-WITH "val1" OR field=/^val2.*x/i']
+
+def test_insight_idr_startswith_all_query(insight_idr_backend : InsightIDRBackend):
+    assert convert_detection(insight_idr_backend, """
+                selection:
+                    field|startswith|all:
+                        - 'val1'
+                        - 'val2'
+                condition: selection
+    """) == ['field ISTARTS-WITH "val1" AND field ISTARTS-WITH "val2"']
+
+def test_insight_idr_equals_all_query(insight_idr_backend : InsightIDRBackend):
+    assert convert_detection(insight_idr_backend, """
+                selection:
+                    field|all:
+                        - 'val1'
+                        - 'val2'
+                condition: selection
+    """) == ['field = NOCASE("val1") AND field = NOCASE("val2")']
+
+def test_insight_idr_escaped_wildcard_in_list_query(insight_idr_backend : InsightIDRBackend):
+    assert convert_detection(insight_idr_backend, """
+                selection:
+                    field|contains:
+                        - 'val1\\*'
+                        - 'val2'
+                condition: selection
+    """) == ['field ICONTAINS-ANY ["val1*", "val2"]']
