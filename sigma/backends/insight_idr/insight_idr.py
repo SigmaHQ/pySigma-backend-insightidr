@@ -1,5 +1,5 @@
 from sigma.conversion.state import ConversionState
-from sigma.types import re, SigmaString, SigmaNumber
+from sigma.types import re, SigmaString, SigmaNumber, SpecialChars
 from sigma.rule import SigmaRule
 from sigma.conversion.base import TextQueryBackend
 from sigma.processing.pipeline import ProcessingPipeline
@@ -82,26 +82,75 @@ class InsightIDRBackend(TextQueryBackend):
 
         return quote
 
+    def classify_string_value(self, value : Union[SigmaString, SigmaNumber]) -> Tuple[str, str]:
+        """Determine how a Sigma string is matched, based on the parsed SigmaString and not on its plain
+        representation, so that escaped wildcard characters stay literals.
+
+        Returns a tuple (match type, value). The match type is one of:
+        * equals, startswith, endswith or contains: the value is the literal text without the
+          leading and/or trailing multi-character wildcard.
+        * regex: the value contains wildcards that can't be expressed by the string operators (in the
+          middle, single-character wildcards). The value is an anchored regular expression.
+        """
+        if isinstance(value, SigmaNumber):
+            return "equals", str(value)
+
+        parts = list(value.s)
+        leading = len(parts) > 0 and parts[0] == SpecialChars.WILDCARD_MULTI
+        trailing = len(parts) > 1 and parts[-1] == SpecialChars.WILDCARD_MULTI
+        inner = parts[1 if leading else 0:len(parts) - 1 if trailing else len(parts)]
+
+        if all(isinstance(part, str) for part in inner):
+            text = "".join(inner)
+            if leading and (trailing or len(parts) == 1):
+                return "contains", text
+            elif leading:
+                return "endswith", text
+            elif trailing:
+                return "startswith", text
+            else:
+                return "equals", text
+
+        regex_parts = []
+        for part in inner:
+            if isinstance(part, str):
+                regex_parts.append(re.escape(part).replace("/", "\\/"))   # re.escape doesn't escape the LEQL regex delimiter
+            elif part == SpecialChars.WILDCARD_MULTI:
+                regex_parts.append(".*")
+            elif part == SpecialChars.WILDCARD_SINGLE:
+                regex_parts.append(".")
+            else:
+                raise NotImplementedError(f"Placeholders are not supported by the InsightIDR backend: {value}")
+        # LEQL regular expressions match partially, therefore anchor them unless a wildcard is at the boundary
+        regex = ("" if leading else "^") + "".join(regex_parts) + ("" if trailing else "$")
+        return "regex", regex
+
+    def quote_string(self, value : str) -> str:
+        """Quote a literal string value. LEQL has no escaping in quoted strings, the quote type is chosen by content."""
+        quote = self.get_quote_type(value)
+        return quote + value + quote
+
     def convert_condition_field_eq_val_str(self, cond : ConditionFieldEqualsValueExpression, state : ConversionState) -> Union[str, DeferredQueryExpression]:
         """Conversion of field = string value expressions"""
         field = cond.field
-        val = cond.value.to_plain()
-        val_no_wc = val.rstrip(self.wildcard_multi).lstrip(self.wildcard_multi)
-        quote = self.get_quote_type(val)
+        match_type, val = self.classify_string_value(cond.value)
         # contains
-        if val.startswith(self.wildcard_single) and val.endswith(self.wildcard_single):
-            result = cond.field + self.token_separator + self.icontains_token + self.token_separator + quote + val_no_wc + quote
+        if match_type == "contains":
+            result = field + self.token_separator + self.icontains_token + self.token_separator + self.quote_string(val)
         # startswith
-        elif val.endswith(self.wildcard_single) and not val.startswith(self.wildcard_single):
-            result = cond.field + self.token_separator + self.istarts_with_token + self.token_separator + quote + val_no_wc + quote
+        elif match_type == "startswith":
+            result = field + self.token_separator + self.istarts_with_token + self.token_separator + self.quote_string(val)
         # endswith
-        elif val.startswith(self.wildcard_single) and not val.endswith(self.wildcard_single):
-            escaped_val = re.escape(val_no_wc).replace("/", "\\/") # re.escape is not escaping the forward slash correctly :(
+        elif match_type == "endswith":
+            escaped_val = re.escape(val).replace("/", "\\/") # re.escape is not escaping the forward slash correctly :(
             result = self.re_expression.format(field=field, regex=".*{}$".format(escaped_val))
+        # wildcards that can't be expressed with string operators
+        elif match_type == "regex":
+            result = self.re_expression.format(field=field, regex=val)
         # plain equals
         else:
-            no_case_str = self.no_case_str_expression.format(value=quote + self.convert_value_str(cond.value, state) + quote)
-            result = cond.field + self.token_separator + self.eq_token + self.token_separator + no_case_str
+            no_case_str = self.no_case_str_expression.format(value=self.quote_string(val))
+            result = field + self.token_separator + self.eq_token + self.token_separator + no_case_str
 
         return result
 
@@ -152,15 +201,17 @@ class InsightIDRBackend(TextQueryBackend):
         ]):
            return False
 
-        # All arguments must have the same modifier - use the wildcards to confirm this
-        vals = [str(arg.value.to_plain() or "") for arg in cond.args]
-        first_char = [char for char in "".join([val[0] for val in vals])]
-        last_char = [char for char in "".join([val[-1] for val in vals])]
-        # check for all-wildcard first character and mixed-wildcard last character
-        if all([char == self.wildcard_multi for char in first_char]) and self.wildcard_multi in last_char and not all([char == self.wildcard_multi for char in last_char]):
+        # All values must have the same form (e.g. all contains or all startswith), because the list
+        # operator applies to all of them. Values that need a regular expression are not converted.
+        match_types = {
+            self.classify_string_value(arg.value)[0]
+            for arg in cond.args
+        }
+        if len(match_types) != 1 or "regex" in match_types:
             return False
-        # check for all-wildcard last character and mixed-wildcard first character
-        if all([char == self.wildcard_multi for char in last_char]) and self.wildcard_multi in first_char and not all([char == self.wildcard_multi for char in first_char]):
+
+        # AND is only expressible as ICONTAINS-ALL
+        if isinstance(cond, ConditionAND) and match_types != {"contains"}:
             return False
 
         # All checks passed, expression can be converted to in-expression
@@ -168,23 +219,23 @@ class InsightIDRBackend(TextQueryBackend):
 
     def convert_condition_as_in_expression(self, cond : Union[ConditionOR, ConditionAND], state : ConversionState) -> Union[str, DeferredQueryExpression]:
         """Conversion of field in value list conditions."""
-        vals = [str(arg.value.to_plain() or "") for arg in cond.args]
-        test_val = vals[0]
-        vals_no_wc = [val.rstrip(self.wildcard_multi).lstrip(self.wildcard_multi) for val in vals]
-        vals_formatted = self.list_separator.join([self.get_quote_type(v) + v + self.get_quote_type(v) if isinstance(v, str) else str(v) for v in vals_no_wc])
+        classified = [self.classify_string_value(arg.value) for arg in cond.args]
+        match_type = classified[0][0]
+        vals = [val for _, val in classified]
+        vals_formatted = self.list_separator.join([self.quote_string(val) for val in vals])
         field=cond.args[0].field
 
         # or-in condition
         if isinstance(cond, ConditionOR):
             # contains-any
-            if test_val.startswith(self.wildcard_single) and test_val.endswith(self.wildcard_single):
+            if match_type == "contains":
                 result = self.icontains_any_expression.format(field=field, list=vals_formatted)
             # startswith-any
-            elif test_val.endswith(self.wildcard_single) and not test_val.startswith(self.wildcard_single):
+            elif match_type == "startswith":
                 result = self.istartswith_any_expression.format(field=field, list=vals_formatted)
             # endswith-any
-            elif test_val.startswith(self.wildcard_single) and not test_val.endswith(self.wildcard_single):
-                escaped_vals = [re.escape(val).replace("/", "\\/") for val in vals_no_wc]
+            elif match_type == "endswith":
+                escaped_vals = [re.escape(val).replace("/", "\\/") for val in vals]
                 exp = "(.*{}$)".format("$|.*".join(escaped_vals))
                 result = self.re_expression.format(field=field, regex=exp)
             # iin
