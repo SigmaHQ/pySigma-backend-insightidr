@@ -1,5 +1,5 @@
 from sigma.conversion.state import ConversionState
-from sigma.types import re, SigmaString, SigmaNumber
+from sigma.types import re, SigmaString, SigmaNumber, SigmaRegularExpression, SigmaRegularExpressionFlag
 from sigma.rule import SigmaRule
 from sigma.conversion.base import TextQueryBackend
 from sigma.processing.pipeline import ProcessingPipeline
@@ -44,7 +44,8 @@ class InsightIDRBackend(TextQueryBackend):
     wildcard_multi : ClassVar[str] = "*"
     wildcard_single : ClassVar[str] = "*"
 
-    re_expression : ClassVar[str] = "{field}=/{regex}/i"
+    re_expression : ClassVar[str] = "{field}=/{regex}/i"         # regex generated from wildcard strings, always case-insensitive
+    field_re_expression : ClassVar[str] = "{field}=/{regex}/{flag_i}"  # |re modifier: LEQL only has the i flag, m and s are set inline
     re_escape_char : ClassVar[str] = "\\"
     re_escape : ClassVar[Tuple[str]] = ('"')
 
@@ -107,9 +108,16 @@ class InsightIDRBackend(TextQueryBackend):
 
     def convert_condition_field_eq_val_re(self, cond : ConditionFieldEqualsValueExpression, state : ConversionState) -> Union[str, DeferredQueryExpression]:
         """Conversion of field matches regular expression value expressions."""
-        return self.re_expression.format(
+        flags = cond.value.flags
+        inline_flags = "".join(sorted(
+            char
+            for flag, char in SigmaRegularExpression.sigma_to_re_flag.items()
+            if flag in flags and flag != SigmaRegularExpressionFlag.IGNORECASE
+        ))
+        return self.field_re_expression.format(
             field=cond.field,
-            regex=cond.value.regexp
+            regex=(f"(?{inline_flags})" if inline_flags else "") + str(cond.value.regexp),
+            flag_i="i" if SigmaRegularExpressionFlag.IGNORECASE in flags else "",
         )
 
     def decide_convert_condition_as_in_expression(self, cond : Union[ConditionOR, ConditionAND], state : ConversionState) -> bool:
