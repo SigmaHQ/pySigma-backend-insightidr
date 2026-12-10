@@ -321,7 +321,7 @@ def test_insight_idr_re_query(insight_idr_backend : InsightIDRBackend):
                         field|re: boo.*far
                     condition: selection
             """)
-        ) == ["field=/boo.*far/i"]
+        ) == ["field=/boo.*far/"]
 
 def test_insight_idr_cidr_query(insight_idr_backend : InsightIDRBackend):
     assert insight_idr_backend.convert(
@@ -424,3 +424,37 @@ def test_insight_idr_multi_selection_same_field(insight_idr_backend : InsightIDR
                     condition: selection1 and (selection2 or selection3)
             """)
         ) == ['field1 = NOCASE("test") AND field2 ICONTAINS-ALL ["val1", "val2"] AND (field2 ICONTAINS-ALL ["val3", "val4"] OR field2 ICONTAINS-ALL ["val5", "val6"])']
+
+def convert_detection(backend : InsightIDRBackend, detection : str):
+    return backend.convert(
+        SigmaCollection.from_yaml(f"""
+            title: Test
+            status: test
+            logsource:
+                category: process_creation
+                product: windows
+            detection:
+{detection}
+        """)
+    )
+
+def test_insight_idr_re_ignorecase_query(insight_idr_backend : InsightIDRBackend):
+    assert convert_detection(insight_idr_backend, """
+                selection:
+                    field|re|i: boo.*far
+                condition: selection
+    """) == ["field=/boo.*far/i"]
+
+def test_insight_idr_re_multiline_dotall_query(insight_idr_backend : InsightIDRBackend):
+    assert convert_detection(insight_idr_backend, """
+                selection:
+                    field|re|m|s: ^boo.*far$
+                condition: selection
+    """) == ["field=/(?ms)^boo.*far$/"]
+
+def test_insight_idr_re_all_flags_query(insight_idr_backend : InsightIDRBackend):
+    assert convert_detection(insight_idr_backend, """
+                selection:
+                    field|re|i|s: boo.far
+                condition: selection
+    """) == ["field=/(?s)boo.far/i"]
