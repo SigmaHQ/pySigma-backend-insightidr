@@ -200,15 +200,29 @@ class InsightIDRBackend(TextQueryBackend):
     def finalize_query_leql_advanced_search(self, rule: SigmaRule, query: str, index: int, state: ConversionState) -> str:
         return f"""where({query})"""
 
+    # In the detection definition format, each AND/OR operator ends a line. This is done by the operator
+    # tokens while the condition tree is converted, so that string literals and regular expressions
+    # containing AND/OR are not split.
+    detection_definition_line_break : ClassVar[str] = "\n "
+
+    def convert_rule(self, rule: SigmaRule, output_format: Optional[str] = None, *args, **kwargs):
+        if (output_format or self.default_format) == "leql_detection_definition":
+            self.and_token = type(self).and_token + self.detection_definition_line_break
+            self.or_token = type(self).or_token + self.detection_definition_line_break
+        try:
+            return super().convert_rule(rule, output_format, *args, **kwargs)
+        finally:
+            self.__dict__.pop("and_token", None)
+            self.__dict__.pop("or_token", None)
+
     # finalize query the way it appears under Detection Rules -> Attacker Behavior Analytics -> Rule Logic
     def finalize_query_leql_detection_definition(self, rule: SigmaRule, query: str, index: int, state: ConversionState) -> str:
         entry_type = rule.logsource.category
-        formatted_query = "\n  ".join(re.split("(AND |OR )", query))
         return f"""from(
   entry_type = "{entry_type}"
 )
 where(
-  {formatted_query}
+  {query}
 )"""
 
     def finalize_output_leql_advanced_search(self, queries: List[str]) -> List[str]:
