@@ -424,3 +424,50 @@ def test_insight_idr_multi_selection_same_field(insight_idr_backend : InsightIDR
                     condition: selection1 and (selection2 or selection3)
             """)
         ) == ['field1 = NOCASE("test") AND field2 ICONTAINS-ALL ["val1", "val2"] AND (field2 ICONTAINS-ALL ["val3", "val4"] OR field2 ICONTAINS-ALL ["val5", "val6"])']
+
+def test_insight_idr_leql_detection_definition_keeps_string_literals(insight_idr_backend : InsightIDRBackend):
+    assert insight_idr_backend.convert(
+            SigmaCollection.from_yaml("""
+                title: Test
+                status: test
+                logsource:
+                    category: process_creation
+                    product: windows
+                detection:
+                    selection:
+                        field1: 'x AND y'
+                        field2|contains:
+                            - 'OR a'
+                            - 'b'
+                    selection2:
+                        field3: z
+                    filter:
+                        field4|re: 'AND |OR '
+                    condition: selection and not (selection2 or filter)
+            """),
+            output_format="leql_detection_definition"
+        ) == ["""from(
+  entry_type = "process_start_event"
+)
+where(
+  field1 = NOCASE("x AND y") AND
+  (field2 ICONTAINS-ANY ["OR a", "b"]) AND
+  NOT (field3 = NOCASE("z") OR
+  field4=/AND |OR /i)
+)"""]
+
+def test_insight_idr_leql_detection_definition_does_not_change_default_format(insight_idr_backend : InsightIDRBackend):
+    rule = SigmaCollection.from_yaml("""
+                title: Test
+                status: test
+                logsource:
+                    category: process_creation
+                    product: windows
+                detection:
+                    selection:
+                        field1: a
+                        field2: b
+                    condition: selection
+            """)
+    insight_idr_backend.convert(rule, output_format="leql_detection_definition")
+    assert insight_idr_backend.convert(rule) == ['field1 = NOCASE("a") AND field2 = NOCASE("b")']
