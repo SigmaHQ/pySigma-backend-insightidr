@@ -424,3 +424,37 @@ def test_insight_idr_multi_selection_same_field(insight_idr_backend : InsightIDR
                     condition: selection1 and (selection2 or selection3)
             """)
         ) == ['field1 = NOCASE("test") AND field2 ICONTAINS-ALL ["val1", "val2"] AND (field2 ICONTAINS-ALL ["val3", "val4"] OR field2 ICONTAINS-ALL ["val5", "val6"])']
+
+def test_insight_idr_value_in_list_with_empty_value_query(insight_idr_backend : InsightIDRBackend):
+    assert insight_idr_backend.convert(
+            SigmaCollection.from_yaml("""
+                title: Test
+                status: test
+                logsource:
+                    category: process_creation
+                    product: windows
+                detection:
+                    selection:
+                        field:
+                            - '-'
+                            - ''
+                    condition: selection
+            """)
+        ) == ['field IIN ["-", ""]']
+
+def test_insight_idr_empty_value_mixed_with_wildcard_value_query(insight_idr_backend : InsightIDRBackend):
+    assert insight_idr_backend.convert(
+            SigmaCollection.from_yaml("""
+                title: Test
+                status: test
+                logsource:
+                    category: process_creation
+                    product: windows
+                detection:
+                    sel1:
+                        field|endswith: '.exe'
+                    sel2:
+                        field: ''
+                    condition: sel1 or sel2
+            """)
+        ) == ['field=/.*\\.exe$/i OR field = NOCASE("")']
