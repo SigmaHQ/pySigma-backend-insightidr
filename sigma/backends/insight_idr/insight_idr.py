@@ -1,5 +1,5 @@
 from sigma.conversion.state import ConversionState
-from sigma.types import re, SigmaString, SigmaNumber
+from sigma.types import re, SigmaString, SigmaNumber, SpecialChars
 from sigma.rule import SigmaRule
 from sigma.conversion.base import TextQueryBackend
 from sigma.processing.pipeline import ProcessingPipeline
@@ -46,7 +46,9 @@ class InsightIDRBackend(TextQueryBackend):
 
     re_expression : ClassVar[str] = "{field}=/{regex}/i"
     re_escape_char : ClassVar[str] = "\\"
-    re_escape : ClassVar[Tuple[str]] = ('"')
+    re_escape : ClassVar[Tuple[str, ...]] = ("/",)              # escaped by escape_regex_delimiter(), already escaped slashes are kept
+
+    keyword_re_expression : ClassVar[str] = "/{regex}/i"       # keywords are searched as case-insensitive regex across the whole log entry
 
     cidr_expression : ClassVar[str] = "{field} = IP({value})"
 
@@ -70,6 +72,51 @@ class InsightIDRBackend(TextQueryBackend):
     unbound_value_num_expression : ClassVar[str] = '{value}'
     unbound_value_re_expression : ClassVar[str] = '{value}'
     no_case_str_expression: ClassVar[str] = "NOCASE({value})"
+
+    def escape_regex_delimiter(self, regex: str) -> str:
+        """Escape the LEQL regex delimiter / unless it is already escaped. Other backslash escapes are left untouched."""
+        result = []
+        i = 0
+        while i < len(regex):
+            char = regex[i]
+            if char == self.re_escape_char:     # keep escape sequence as is, including an already escaped slash
+                result.append(regex[i:i + 2])
+                i += 2
+                continue
+            if char in self.re_escape:
+                result.append(self.re_escape_char + char)
+            else:
+                result.append(char)
+            i += 1
+        return "".join(result)
+
+    def sigma_string_to_regex(self, value: SigmaString) -> str:
+        """Convert a Sigma string with wildcards into an unanchored LEQL regex (substring match)."""
+        parts = []
+        for part in value.s:
+            if isinstance(part, str):
+                parts.append(re.escape(part))
+            elif part == SpecialChars.WILDCARD_MULTI:
+                parts.append(".*")
+            elif part == SpecialChars.WILDCARD_SINGLE:
+                parts.append(".")
+            else:
+                raise NotImplementedError(f"Placeholders are not supported in keyword searches by the InsightIDR backend: {value}")
+        regex = "".join(parts)
+        # leading and trailing .* are redundant for an unanchored search
+        while regex.startswith(".*"):
+            regex = regex[2:]
+        while regex.endswith(".*"):
+            regex = regex[:-2]
+        if regex == "":     # keyword consisting only of wildcards, an empty // is not a valid regex
+            regex = ".*"
+        return self.escape_regex_delimiter(regex)
+
+    def convert_condition_val_str(self, cond, state : ConversionState) -> Union[str, DeferredQueryExpression]:
+        """Conversion of keywords (value-only string expressions) into case-insensitive regex searches.
+
+        A plain quoted keyword in LEQL is case-sensitive, matches only whole words and cannot contain the quote character."""
+        return self.keyword_re_expression.format(regex=self.sigma_string_to_regex(cond.value))
 
     def get_quote_type(self, string_val):
         """Returns the shortest correct quote type (single, double, or trip) based on quote characters contained within an input string"""
@@ -109,7 +156,7 @@ class InsightIDRBackend(TextQueryBackend):
         """Conversion of field matches regular expression value expressions."""
         return self.re_expression.format(
             field=cond.field,
-            regex=cond.value.regexp
+            regex=self.escape_regex_delimiter(str(cond.value.regexp))
         )
 
     def decide_convert_condition_as_in_expression(self, cond : Union[ConditionOR, ConditionAND], state : ConversionState) -> bool:

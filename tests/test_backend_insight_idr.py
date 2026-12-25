@@ -200,7 +200,7 @@ def test_insight_idr_keyword_or_query(insight_idr_backend : InsightIDRBackend):
                         - val2
                     condition: selection
             """)
-        ) == ['"val1" OR "val2"']
+        ) == ['/val1/i OR /val2/i']
 
 def test_insight_idr_keyword_and_query(insight_idr_backend : InsightIDRBackend):
     assert insight_idr_backend.convert(
@@ -217,7 +217,7 @@ def test_insight_idr_keyword_and_query(insight_idr_backend : InsightIDRBackend):
                         - val2
                     condition: selection1 and selection2
             """)
-        ) == ['"val1" AND "val2"']
+        ) == ['/val1/i AND /val2/i']
 
 def test_insight_idr_value_eq_and_query(insight_idr_backend : InsightIDRBackend):
     assert insight_idr_backend.convert(
@@ -322,6 +322,54 @@ def test_insight_idr_re_query(insight_idr_backend : InsightIDRBackend):
                     condition: selection
             """)
         ) == ["field=/boo.*far/i"]
+
+def test_insight_idr_re_query_slash_escaped(insight_idr_backend : InsightIDRBackend):
+    assert insight_idr_backend.convert(
+            SigmaCollection.from_yaml(r"""
+                title: Test
+                status: test
+                logsource:
+                    category: process_creation
+                    product: windows
+                detection:
+                    selection:
+                        field|re: '/tmp/[^/]+\d\/x"'
+                    condition: selection
+            """)
+        ) == [r'field=/\/tmp\/[^\/]+\d\/x"/i']
+
+def test_insight_idr_keyword_special_chars(insight_idr_backend : InsightIDRBackend):
+    assert insight_idr_backend.convert(
+            SigmaCollection.from_yaml(r"""
+                title: Test
+                status: test
+                logsource:
+                    category: process_creation
+                    product: windows
+                detection:
+                    keywords:
+                        - 'say "hi"'
+                        - 'C:\Windows\*.exe /c'
+                        - 'C:\Windows\\*.dll'
+                        - '*a?b*'
+                    condition: keywords
+            """)
+        ) == [r'/say\ "hi"/i OR /C:\\Windows\*\.exe\ \/c/i OR /C:\\Windows\\.*\.dll/i OR /a.b/i']
+
+def test_insight_idr_keyword_only_wildcard(insight_idr_backend : InsightIDRBackend):
+    assert insight_idr_backend.convert(
+            SigmaCollection.from_yaml("""
+                title: Test
+                status: test
+                logsource:
+                    category: process_creation
+                    product: windows
+                detection:
+                    keywords:
+                        - '*'
+                    condition: not keywords
+            """)
+        ) == ['NOT /.*/i']
 
 def test_insight_idr_cidr_query(insight_idr_backend : InsightIDRBackend):
     assert insight_idr_backend.convert(
