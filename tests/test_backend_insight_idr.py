@@ -458,3 +458,50 @@ def test_insight_idr_empty_value_mixed_with_wildcard_value_query(insight_idr_bac
                     condition: sel1 or sel2
             """)
         ) == ['field=/.*\\.exe$/i OR field = NOCASE("")']
+
+def test_insight_idr_leql_detection_definition_keeps_string_literals(insight_idr_backend : InsightIDRBackend):
+    assert insight_idr_backend.convert(
+            SigmaCollection.from_yaml("""
+                title: Test
+                status: test
+                logsource:
+                    category: process_creation
+                    product: windows
+                detection:
+                    selection:
+                        field1: 'x AND y'
+                        field2|contains:
+                            - 'OR a'
+                            - 'b'
+                    selection2:
+                        field3: z
+                    filter:
+                        field4|re: 'AND |OR '
+                    condition: selection and not (selection2 or filter)
+            """),
+            output_format="leql_detection_definition"
+        ) == ["""from(
+  entry_type = "process_start_event"
+)
+where(
+  field1 = NOCASE("x AND y") AND
+  (field2 ICONTAINS-ANY ["OR a", "b"]) AND
+  NOT (field3 = NOCASE("z") OR
+  field4=/AND |OR /i)
+)"""]
+
+def test_insight_idr_leql_detection_definition_does_not_change_default_format(insight_idr_backend : InsightIDRBackend):
+    rule = SigmaCollection.from_yaml("""
+                title: Test
+                status: test
+                logsource:
+                    category: process_creation
+                    product: windows
+                detection:
+                    selection:
+                        field1: a
+                        field2: b
+                    condition: selection
+            """)
+    insight_idr_backend.convert(rule, output_format="leql_detection_definition")
+    assert insight_idr_backend.convert(rule) == ['field1 = NOCASE("a") AND field2 = NOCASE("b")']
