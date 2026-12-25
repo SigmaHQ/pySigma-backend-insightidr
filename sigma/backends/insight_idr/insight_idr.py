@@ -154,8 +154,16 @@ class InsightIDRBackend(TextQueryBackend):
 
         # All arguments must have the same modifier - use the wildcards to confirm this
         vals = [str(arg.value.to_plain() or "") for arg in cond.args]
-        first_char = [char for char in "".join([val[0] for val in vals])]
-        last_char = [char for char in "".join([val[-1] for val in vals])]
+        # An empty value has no wildcards, so it is a plain value. Mixing it with wildcard values
+        # would apply the modifier of the first value to all values, so don't use an in-expression.
+        if "" in vals and any(
+            val.startswith(self.wildcard_multi) or val.endswith(self.wildcard_multi)
+            for val in vals
+        ):
+            return False
+        # val[:1] and val[-1:] return an empty string instead of failing for empty values
+        first_char = [val[:1] for val in vals]
+        last_char = [val[-1:] for val in vals]
         # check for all-wildcard first character and mixed-wildcard last character
         if all([char == self.wildcard_multi for char in first_char]) and self.wildcard_multi in last_char and not all([char == self.wildcard_multi for char in last_char]):
             return False
